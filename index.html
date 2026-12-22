@@ -136,8 +136,10 @@
     <p class="small">Offline + persistent lagring bruker <code>localStorage</code>. For ekte sync mellom mobil og PC: fyll inn Firebase config i <code>firebase-config.js</code>.</p>
     <div class="row">
       <button class="primary" id="exportBtn">Eksporter JSON</button>
-      <button id="importText">Importer tekst</button>
+      <button id="importText">Legg til kort (flett)</button>
+      <button class="bad" id="restoreText">Gjenopprett backup</button>
     </div>
+    <p class="small">Fletting legger til nye kort, hopper over duplikater og beholder fremdriften din. Gjenoppretting erstatter alle lokale data.</p>
     <label>Importer JSON-fil <input type="file" id="importFile" accept="application/json"></label>
     <textarea id="jsonBox" placeholder="JSON backup vises her, eller lim inn import her"></textarea>
     <div class="row">
@@ -252,6 +254,38 @@ function makeCard(d){return{
  tags:d.tags.split(",").map(x=>x.trim()).filter(Boolean),
  createdAt:new Date().toISOString(),due:now(),stability:0.10,difficulty:5,intervalDays:0,reps:0,lapses:0,lastGrade:null
 }}
+
+
+// Merge imports as fresh cards; never change existing cards, reviewLog or settings.
+function readImport(text){
+  const x=JSON.parse(text);
+  if(!x||!Array.isArray(x.cards))throw Error("Mangler cards");
+  for(const c of x.cards){
+    if(!c||typeof c.lang!=="string"||!Object.hasOwn(langNames,c.lang)||typeof c.front!=="string"||!c.front.trim()||
+       typeof c.english!=="string"||!c.english.trim())throw Error("Ugyldig kort");
+  }
+  return x;
+}
+function importKey(c){
+  const clean=s=>s.normalize("NFC").trim().replace(/\s+/g," ");
+  return JSON.stringify([c.lang,clean(c.front),clean(c.english).toLowerCase()]);
+}
+function mergeImportedCards(current,incoming){
+  const seen=new Set(current.cards.map(importKey));
+  const added=[];
+  const str=v=>typeof v==="string"?v:"";
+  for(const c of incoming.cards){
+    const key=importKey(c);
+    if(seen.has(key))continue;
+    seen.add(key);
+    const card=makeCard({lang:c.lang,front:c.front,english:c.english,
+      pronunciation:str(c.lang==="zh"?c.pinyin||c.pronunciation:c.pronunciation),
+      example:str(c.example),exampleEn:str(c.exampleEn),tags:""});
+    card.tags=Array.isArray(c.tags)?c.tags.filter(t=>typeof t==="string").map(t=>t.trim()).filter(Boolean):[];
+    added.push(card);
+  }
+  return {cards:added,skipped:incoming.cards.length-added.length};
+}
 
 function cardsForStudy(){
  const f=$("studyLang").value;
@@ -469,7 +503,27 @@ $("exportBtn").onclick=()=>{
  const a=document.createElement("a");a.href=url;a.download="language-anki-pro-data.json";a.click();URL.revokeObjectURL(url)
 };
 $("importFile").onchange=async e=>{const f=e.target.files[0];if(f)$("jsonBox").value=await f.text()};
-$("importText").onclick=()=>{try{const x=JSON.parse($("jsonBox").value);if(!Array.isArray(x.cards))throw Error("Mangler cards");state=normalizeState(x);saveState();renderCards();pickCard();toast("Importert")}catch(e){toast("Ugyldig JSON")}};
+$("importText").onclick=()=>{
+  try{
+    const x=readImport($("jsonBox").value);
+    const result=mergeImportedCards(state,x);
+    if(result.cards.length){
+      state.cards.push(...result.cards);
+      saveState();renderCards();pickCard();
+    }
+    toast(`Lagt til ${result.cards.length} kort, hoppet over ${result.skipped} duplikater`);
+  }catch(e){toast("Ugyldig JSON eller kortdata")}
+};
+$("restoreText").onclick=()=>{
+  try{
+    const x=readImport($("jsonBox").value);
+    if(!Array.isArray(x.reviewLog)||!x.settings||typeof x.settings!=="object"||x.cards.some(c=>typeof c.id!=="string"||!c.id.trim()))throw Error("Mangler backupdata");
+    if(!confirm(`Gjenopprette ${x.cards.length} kort? Dette erstatter alle lokale kort, innstillinger og review-historikk. Eksporter en backup først hvis du er usikker.`))return;
+    state=normalizeState(x);saveState();renderCards();pickCard();
+    $("syncId").value=state.settings.syncId||"default";
+    toast("Backup gjenopprettet");
+  }catch(e){toast("Ugyldig JSON eller kortdata")}
+};
 $("clearAll").onclick=()=>{if(confirm("Slette alt lokalt?")){state=defaultState();saveState();renderCards();pickCard()}};
 $("syncId").value=state.settings.syncId||"default";
 $("syncId").oninput=()=>{state.settings.syncId=$("syncId").value.trim()||"default";saveState()};
